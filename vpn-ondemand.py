@@ -589,6 +589,34 @@ def connected_profiles():
         _run(["/usr/sbin/scutil", "--nc", "list"]))
 
 
+def zombie_profiles(names, up):
+    """«Connected» без ppp0 — такие профили снимаем перед dial.
+
+    После смены сети configd держит stale Connected, а networksetup
+    -connectpppoeservice для такого профиля ничего не делает: dial ждёт
+    таймаут и туннель не поднимается (01.12.2026, vpn2-ts).
+    """
+    return [] if up else list(names or [])
+
+
+def clear_zombie():
+    """Снять зомби-профили (Connected, но ppp0 нет). True — что-то сняли."""
+    if vpn_up(force=True):
+        return False
+    names = zombie_profiles(connected_profiles(), False)
+    if not names:
+        return False
+    for name in names:
+        try:
+            subprocess.run(["/usr/sbin/scutil", "--nc", "stop", name],
+                           timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    log("dial: снят зомби-профиль %s (Connected без ppp0)" % ", ".join(names))
+    time.sleep(2)
+    return True
+
+
 def connected_profile():
     names = connected_profiles()
     return names[0] if names else ""
@@ -618,6 +646,8 @@ def dial_async(servers=None):
             while time.time() < deadline:
                 if vpn_up(force=True):
                     break
+                # Stale Connected без ppp0: connect — no-op, снимаем профиль.
+                clear_zombie()
                 if os.path.exists(WATCHDOG):
                     # Watchdog держит собственный lock: если его тик уже идёт,
                     # запуск выйдет мгновенно — повторяем, пока не поднимется.
@@ -1118,6 +1148,11 @@ resolver #4
     ck("profiles: все подключённые PPP",
        parse_connected_profiles(nc_list2) == ["vpn2-ts", "vpn4-ts"])
     ck("profiles: пустой вывод", parse_connected_profiles("") == [])
+    ck("zombie: Connected без ppp0 — снять",
+       zombie_profiles(["vpn2-ts"], False) == ["vpn2-ts"])
+    ck("zombie: ppp0 есть — не трогать",
+       zombie_profiles(["vpn2-ts"], True) == [])
+    ck("zombie: нет профилей", zombie_profiles([], False) == [])
     ck("profiles: без дублей",
        parse_connected_profiles(nc_list2 + nc_list2) == ["vpn2-ts", "vpn4-ts"])
 
