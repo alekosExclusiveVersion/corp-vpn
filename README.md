@@ -105,6 +105,40 @@ Karing держит конфигурацию в памяти и перезапи
 докладывает о расхождениях (код возврата 0 — чисто, 1 — дрейф, 2 — конфиг
 не прочитан) и предупреждает, если приложение запущено.
 
+### Как проверить, что корп. домен реально идёт напрямую
+
+Диагностика Karing («Диагностика сети») **не** служит доказательством
+проксирования. В блоке «HTTP соединение» строка `Прокси-сервер:` печатается
+всегда и содержит цепочку outbound'ов (`direct_out` для прямого маршрута), а
+в блоке «DNS сервер» `Прокси-сервер:[…]` — это DNS *для прокси-узла*, а не
+маршрут тестируемого сайта. Тег `direct_out` в UI выводится сырым (переводится
+только тег `direct`), поэтому выглядит как «прокси» (разобрано 03.12.2026).
+
+Смотреть надо на фактические соединения в Clash API Karing:
+
+```bash
+K="$HOME/Library/Group Containers/group.com.nebula.karing"
+SEC=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['experimental']['clash_api']['secret'])" \
+      "$K/service_core.json")            # не печатать сам секрет
+curl -s -H "Authorization: Bearer $SEC" http://127.0.0.1:3057/connections \
+  | python3 -c 'import json,sys
+for c in json.load(sys.stdin)["connections"]:
+    m=c["metadata"]
+    print(m.get("host") or m.get("destinationIP"), c["chains"], c.get("rule"))'
+```
+
+Прямой маршрут — `chains=['direct_out']` и правило вида
+`ts-network[…] => route(direct_out)`; прокси — в `chains` имя узла
+(`🇩🇪 …`). Дополнительно можно сверить egress: запрос через rule-порт
+(`mixed_port`, сейчас `3067`) и обычный `curl` должны дать один внешний IP.
+
+Пакетная проверка (что пакеты уходят в Wi-Fi, а не в TUN):
+
+```bash
+~/bin/sudo tcpdump -n -i en0   'host 78.46.103.126 and tcp port 80'
+~/bin/sudo tcpdump -n -i utun4 'host 78.46.103.126 and tcp port 80'   # должно быть пусто
+```
+
 ### collect-sites.py — сбор сайтов в `SITE_DOMAINS`
 
 Проще всего брать хосты и пароли прямо из реестра Parallels SQL Admin —
