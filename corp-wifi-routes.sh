@@ -399,6 +399,23 @@ sweep_karing_pins() {
   [ -n "$rem" ] && log "swept karing utun-pins:$rem"
 }
 
+# Пинит публичные IP корп. доменов через шлюз Wi-Fi. На корп. Wi-Fi они должны
+# идти напрямую, но Karing (direct_out/ts-network) постоянно возвращает utun-пины
+# после sweep. Явный host-маршрут через шлюз выигрывает гонку, как для VPN_SERVERS.
+pin_corp_public_routes() {
+  [ -f "$CORP_IP_CACHE" ] || return 0
+  local gw
+  gw=$(wifi_gateway)
+  [ -n "$gw" ] && [ "$gw" != "0.0.0.0" ] && [ "$gw" != "default" ] || return 0
+  local ip
+  while IFS= read -r ip; do
+    [ -z "$ip" ] && continue
+    is_corp_ip "$ip" && continue
+    is_fake_ip "$ip" && continue
+    add_vpn_server_route_en0 "$ip"
+  done < "$CORP_IP_CACHE"
+}
+
 # --- selftest: чистые функции пробуждения (без root, без сети, без правок) ----
 # Класс багов: «проснулись, но демон решил, что ничего не произошло» (кэш
 # corp-IP живёт до 5 мин, пины Karing остаются с до-сонного состояния), либо
@@ -517,6 +534,8 @@ while true; do
       _corp_ip_last=$now_w
     fi
     sweep_karing_pins
+    # Пины держим сами: Karing возвращает utun-маршруты, sweep+pin разрывает сессию.
+    pin_corp_public_routes
 
     sleep_start=$(date +%s)
     sleep 30
