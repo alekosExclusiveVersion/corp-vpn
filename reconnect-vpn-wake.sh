@@ -71,6 +71,22 @@ log() {
     [ "$DRY" = "1" ] && printf '%s\n' "$*"
 }
 
+# Корп. Wi-Fi по IP: юзер-процесс не видит приватный MAC en0 (macOS отдаёт
+# 02:00:00:00:00:00), поэтому в wake-хуке основной признак — адрес
+# 192.168.128.0/24 на en0.
+corp_wifi_ip() {
+    case "${1:-}" in
+        192.168.128.*) return 0 ;;
+    esac
+    return 1
+}
+
+# Подключённые PPP-профили (L2TP) — для гашения на корп. сети.
+connected_ppp() {
+    scutil --nc list 2>/dev/null | grep -E '\(Connected\).*PPP' | \
+        sed -n 's/.*"\([^"]*\)".*/\1/p'
+}
+
 # Чистое решение «чем лечить» — вынесено отдельно, чтобы selftest проверял
 # именно эту логику без сети и без Karing.
 # <net 0|1> <corp 0|1> <expect_corp 0|1> <karing_closed 0|1> <default_utun 0|1>
@@ -241,6 +257,11 @@ selftest() {
     default_via_utun; teq "default: en0 -> напрямую" "1" "$?"
     ST_ROUTE=''
     default_via_utun; teq "default: пусто -> не utun" "1" "$?"
+
+    # Корп. Wi-Fi по IP (юзер не видит приватный MAC en0).
+    corp_wifi_ip 192.168.128.76; teq "корп. Wi-Fi: 192.168.128.x -> да" "0" "$?"
+    corp_wifi_ip 192.168.31.143; teq "корп. Wi-Fi: домашний IP -> нет" "1" "$?"
+    corp_wifi_ip ""; teq "корп. Wi-Fi: пусто -> нет" "1" "$?"
 
     # wake_hook_busy: свежий след = busy, старый/отсутствующий = нет.
     ST_TMP=$(mktemp -d)
@@ -590,6 +611,16 @@ if [ -n "$EN0_MAC" ]; then
     esac
 fi
 
+#    Тот же вывод по IP: под юзером MAC en0 скрыт (02:00:00:00:00:00), и
+#    без этой проверки хук поднимал L2TP на корп. Wi-Fi (03.12.2026).
+if [ "$MODE" = "vpn" ]; then
+    EN0_IP=$(ipconfig getifaddr en0 2>/dev/null)
+    if corp_wifi_ip "$EN0_IP"; then
+        MODE=corp-wifi
+        log "on corp Wi-Fi after wake (en0 $EN0_IP) — VPN reconnect skipped"
+    fi
+fi
+
 #    Корп. LAN-кабель: VPN не нужен и не поднимаем.
 if [ "$MODE" = "vpn" ]; then
     for iface in $(ifconfig -lu 2>/dev/null); do
@@ -603,6 +634,15 @@ if [ "$MODE" = "vpn" ]; then
             log "on corp LAN after wake ($iface $EN0_IP) — VPN reconnect skipped"
             break
         fi
+    done
+fi
+
+# 4a. На корп. Wi-Fi/LAN активный L2TP недопустим: гасим всё, что осталось
+#     с прошлой сети или успело подняться до ассоциации с Wi-Fi.
+if [ "$MODE" = "corp-wifi" ] || [ "$MODE" = "corp-lan" ]; then
+    for p in $(connected_ppp); do
+        log "корп. сеть: гашу активный $p"
+        scutil --nc stop "$p" 2>/dev/null
     done
 fi
 
